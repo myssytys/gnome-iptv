@@ -173,6 +173,48 @@ int run_self_test() {
     }
     std::cout << "  -> FFmpeg reconnect flags verified.\n";
 
+    std::cout << "[Self-Test] 4b. Testing Broadcast Subtitle Track Discovery & FFmpeg Subtitle Mapping...\n";
+    const std::string sample_ffmpeg_stderr =
+        "Input #0, mpegts, from 'http://example.iptv:8080/live/yle1':\n"
+        "  Duration: N/A, start: 100.000, bitrate: N/A\n"
+        "  Program 1\n"
+        "    Stream #0:0[0x101]: Video: h264 (High), yuv420p, 1920x1080\n"
+        "    Stream #0:1[0x102](fin): Audio: aac, 48000 Hz, stereo\n"
+        "    Stream #0:2[0x103](fin): Subtitle: dvb_subtitle (hearing impaired)\n"
+        "    Stream #0:3[0x104](swe): Subtitle: dvb_subtitle\n"
+        "    Stream #0:4[0x105](eng): Subtitle: subrip (srt)\n"
+        "      Metadata:\n"
+        "        title           : Commentary\n"
+        "Stream mapping:\n"
+        "  Stream #0:0 -> #0:0 (copy)\n"
+        "Output #0, mpegts, to 'pipe:1':\n"
+        "  Stream #0:2(fin): Subtitle: dvb_subtitle\n";
+
+    auto sub_tracks = iptv::StreamPlayer::parse_ffmpeg_subtitle_tracks(sample_ffmpeg_stderr);
+    if (sub_tracks.size() != 3 ||
+        sub_tracks[0].language != "fin" || !sub_tracks[0].hearing_impaired || sub_tracks[0].codec != "dvb_subtitle" ||
+        sub_tracks[1].language != "swe" || sub_tracks[1].subtitle_index != 1 ||
+        sub_tracks[2].language != "eng" || sub_tracks[2].title != "Commentary" || sub_tracks[2].codec != "subrip") {
+        std::cerr << "[FAIL] Subtitle track parsing check failed! count=" << sub_tracks.size() << "\n";
+        return 1;
+    }
+
+    auto play_dvb = iptv::StreamPlayer::build_ffmpeg_play_args("https://example.com/live.ts", 0, "dvb_subtitle");
+    auto play_srt = iptv::StreamPlayer::build_ffmpeg_play_args("https://example.com/live.mkv", 2, "subrip", 3);
+    auto has_arg = [](const std::vector<std::string>& v, const std::string& val) {
+        for (const auto& s : v) if (s == val) return true;
+        return false;
+    };
+    if (!has_arg(play_dvb, "-filter_complex") || !has_arg(play_dvb, "mpegts") || !has_arg(play_dvb, "libx264") ||
+        !has_arg(play_srt, "mpegts") || !has_arg(play_srt, "0:s:2?") || !has_arg(play_srt, "srt") ||
+        !has_arg(play_srt, "pipe:3")) {
+        std::cerr << "[FAIL] Subtitle FFmpeg mapping args check failed!\n";
+        return 1;
+    }
+    std::cout << "  -> Discovered " << sub_tracks.size() << " subtitle tracks ('"
+              << sub_tracks[0].display_label() << "', '" << sub_tracks[1].display_label()
+              << "', '" << sub_tracks[2].display_label() << "') and verified FFmpeg piping.\n";
+
     std::cout << "[Self-Test] 5. Testing Live FFmpeg Recording & Auto-Reconnect on Stream Break...\n";
     std::string test_src = "/tmp/gnome-iptv-test-src.ts";
     g_unlink(test_src.c_str());

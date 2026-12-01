@@ -95,6 +95,9 @@ struct MainWindow::Impl {
     double knob_drag_start_vol = 1.0;
     bool suppress_volume_signal = false;
     GtkButton* record_btn = nullptr;
+    GtkMenuButton* subtitle_btn = nullptr;
+    GtkPopover* subtitle_popover = nullptr;
+    GtkBox* subtitle_menu_box = nullptr;
     GtkButton* fullscreen_btn = nullptr;
     GtkLabel* record_status_label = nullptr;
     bool is_fullscreen = false;
@@ -1066,6 +1069,20 @@ struct MainWindow::Impl {
             })),
             this);
 
+        subtitle_btn = GTK_MENU_BUTTON(gtk_menu_button_new());
+        gtk_menu_button_set_icon_name(subtitle_btn, "media-view-subtitles-symbolic");
+        gtk_widget_set_tooltip_text(GTK_WIDGET(subtitle_btn), "Subtitles (None broadcast on this stream)");
+        gtk_widget_set_sensitive(GTK_WIDGET(subtitle_btn), FALSE);
+
+        subtitle_popover = GTK_POPOVER(gtk_popover_new());
+        subtitle_menu_box = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 2));
+        gtk_widget_set_margin_start(GTK_WIDGET(subtitle_menu_box), 6);
+        gtk_widget_set_margin_end(GTK_WIDGET(subtitle_menu_box), 6);
+        gtk_widget_set_margin_top(GTK_WIDGET(subtitle_menu_box), 6);
+        gtk_widget_set_margin_bottom(GTK_WIDGET(subtitle_menu_box), 6);
+        gtk_popover_set_child(subtitle_popover, GTK_WIDGET(subtitle_menu_box));
+        gtk_menu_button_set_popover(subtitle_btn, GTK_WIDGET(subtitle_popover));
+
         record_status_label = GTK_LABEL(gtk_label_new(""));
         gtk_widget_add_css_class(GTK_WIDGET(record_status_label), "caption");
 
@@ -1086,6 +1103,7 @@ struct MainWindow::Impl {
         gtk_box_append(GTK_BOX(controls_bar), GTK_WIDGET(stop_btn));
         gtk_box_append(GTK_BOX(controls_bar), GTK_WIDGET(next_channel_btn));
         gtk_box_append(GTK_BOX(controls_bar), audio_vol_box);
+        gtk_box_append(GTK_BOX(controls_bar), GTK_WIDGET(subtitle_btn));
         gtk_box_append(GTK_BOX(controls_bar), GTK_WIDGET(record_btn));
         gtk_box_append(GTK_BOX(controls_bar), GTK_WIDGET(fullscreen_btn));
         gtk_box_append(GTK_BOX(top_player_box), controls_bar);
@@ -1279,6 +1297,13 @@ struct MainWindow::Impl {
                         return TRUE;
                     }
                 }
+                if (keyval == GDK_KEY_v || keyval == GDK_KEY_V) {
+                    GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(self->window));
+                    if (!focus || !GTK_IS_EDITABLE(focus)) {
+                        self->cycle_subtitles();
+                        return TRUE;
+                    }
+                }
                 return FALSE;
             })),
             this);
@@ -1309,9 +1334,112 @@ struct MainWindow::Impl {
             this);
     }
 
+    void rebuild_subtitle_menu(const std::vector<SubtitleTrack>& tracks, int selected_index) {
+        if (!subtitle_btn || !subtitle_menu_box) return;
+
+        while (GtkWidget* child = gtk_widget_get_first_child(GTK_WIDGET(subtitle_menu_box))) {
+            gtk_box_remove(subtitle_menu_box, child);
+        }
+
+        if (tracks.empty()) {
+            gtk_widget_set_sensitive(GTK_WIDGET(subtitle_btn), FALSE);
+            gtk_widget_remove_css_class(GTK_WIDGET(subtitle_btn), "accent");
+            gtk_widget_set_tooltip_text(GTK_WIDGET(subtitle_btn), "Subtitles (None broadcast on this stream)");
+            if (subtitle_popover) {
+                gtk_popover_popdown(subtitle_popover);
+            }
+            return;
+        }
+
+        gtk_widget_set_sensitive(GTK_WIDGET(subtitle_btn), TRUE);
+        if (selected_index >= 0 && selected_index < static_cast<int>(tracks.size())) {
+            gtk_widget_add_css_class(GTK_WIDGET(subtitle_btn), "accent");
+            std::string tip = "Subtitles: " + tracks[selected_index].display_label() + " (Press V to cycle)";
+            gtk_widget_set_tooltip_text(GTK_WIDGET(subtitle_btn), tip.c_str());
+        } else {
+            gtk_widget_remove_css_class(GTK_WIDGET(subtitle_btn), "accent");
+            std::string tip = "Subtitles: Off (" + std::to_string(tracks.size()) +
+                              " track(s) available — Press V to cycle)";
+            gtk_widget_set_tooltip_text(GTK_WIDGET(subtitle_btn), tip.c_str());
+        }
+
+        GtkWidget* hdr = gtk_label_new("Subtitles");
+        gtk_widget_set_halign(hdr, GTK_ALIGN_START);
+        gtk_widget_add_css_class(hdr, "dim-label");
+        gtk_widget_add_css_class(hdr, "caption");
+        gtk_widget_set_margin_start(hdr, 8);
+        gtk_widget_set_margin_end(hdr, 8);
+        gtk_widget_set_margin_top(hdr, 2);
+        gtk_widget_set_margin_bottom(hdr, 4);
+        gtk_box_append(subtitle_menu_box, hdr);
+
+        auto add_option = [&](int track_idx, const std::string& label, bool is_selected) {
+            GtkWidget* btn = gtk_button_new();
+            gtk_widget_add_css_class(btn, "flat");
+
+            GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+            GtkWidget* lbl = gtk_label_new(label.c_str());
+            gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+            gtk_widget_set_hexpand(lbl, TRUE);
+            gtk_box_append(GTK_BOX(row), lbl);
+
+            if (is_selected) {
+                GtkWidget* chk = gtk_image_new_from_icon_name("object-select-symbolic");
+                gtk_box_append(GTK_BOX(row), chk);
+            }
+
+            gtk_button_set_child(GTK_BUTTON(btn), row);
+
+            struct SubClickCtx {
+                Impl* self;
+                int index;
+                std::string label;
+            };
+            auto* ctx = new SubClickCtx{this, track_idx, label};
+            g_signal_connect_data(
+                btn, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer data) {
+                    auto* c = static_cast<SubClickCtx*>(data);
+                    if (c->self->subtitle_popover) {
+                        gtk_popover_popdown(c->self->subtitle_popover);
+                    }
+                    c->self->player.select_subtitle_track(c->index);
+                    c->self->show_toast(c->index < 0 ? "Subtitles: Off" : ("Subtitles: " + c->label));
+                }),
+                ctx,
+                +[](gpointer data, GClosure*) { delete static_cast<SubClickCtx*>(data); },
+                static_cast<GConnectFlags>(0));
+
+            gtk_box_append(subtitle_menu_box, btn);
+        };
+
+        add_option(-1, "Off", selected_index < 0);
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            add_option(
+                static_cast<int>(i),
+                tracks[i].display_label(),
+                selected_index == static_cast<int>(i));
+        }
+    }
+
+    void cycle_subtitles() {
+        auto tracks = player.available_subtitles();
+        if (tracks.empty()) {
+            show_toast("No subtitle tracks broadcast on this stream.");
+            return;
+        }
+        int cur = player.selected_subtitle_track();
+        int next = (cur + 1 >= static_cast<int>(tracks.size())) ? -1 : (cur + 1);
+        player.select_subtitle_track(next);
+        show_toast(next < 0 ? "Subtitles: Off" : ("Subtitles: " + tracks[next].display_label()));
+    }
+
     void wire_callbacks() {
         player.set_fullscreen_toggle_callback([this]() {
             toggle_fullscreen();
+        });
+        player.set_subtitles_changed_callback([this](const std::vector<SubtitleTrack>& tracks, int selected_index) {
+            rebuild_subtitle_menu(tracks, selected_index);
         });
         player.set_status_callback([this](const PlayerStatus& st) {
             std::string badge;
