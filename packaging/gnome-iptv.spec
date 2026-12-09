@@ -1,5 +1,5 @@
 Name:           gnome-iptv
-Version:        1.1.1
+Version:        1.1.2
 Release:        1%{?dist}
 Summary:        Native GTK4/Libadwaita IPTV Player & Stream Recorder
 
@@ -65,6 +65,9 @@ gtk-update-icon-cache %{_datadir}/icons/hicolor &>/dev/null || :
 %{_datadir}/pixmaps/org.gnome.IptvPlayer.png
 
 %changelog
+* Wed Dec 09 2026 myssy <myssy@users.noreply.github.com> - 1.1.2-1
+- Prevent screen dimming and idle blanking while the application window is open on the desktop; release idle inhibitor when minimized to tray or quit.
+
 * Tue Dec 01 2026 myssy <myssy@users.noreply.github.com> - 1.1.1-1
 - Add live broadcast subtitle track discovery, selector popover (and V hotkey), DVB/bitmap FFmpeg overlay, and native GTK4 text/teletext subtitle overlay.
 

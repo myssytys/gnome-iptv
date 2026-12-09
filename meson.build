@@ -1,5 +1,5 @@
 project('gnome-iptv', 'cpp',
-  version: '1.1.1',
+  version: '1.1.2',
   default_options: [
     'cpp_std=c++20',
     'warning_level=2',

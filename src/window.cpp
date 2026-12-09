@@ -54,6 +54,7 @@ struct MainWindow::Impl {
     TrayIcon tray_icon;
     bool app_held = false;
     bool quitting_app = false;
+    guint idle_inhibit_cookie = 0;
 
     // Data state (file-offset indexed; channels are loaded into memory only as they approach the scroller)
     static constexpr size_t SCROLLER_BATCH_SIZE = 60;
@@ -181,6 +182,7 @@ struct MainWindow::Impl {
     }
 
     ~Impl() {
+        set_idle_inhibit(false);
         if (epg_ui_tick_id > 0) {
             g_source_remove(epg_ui_tick_id);
             epg_ui_tick_id = 0;
@@ -194,11 +196,30 @@ struct MainWindow::Impl {
         delete epg_manager;
     }
 
+    void set_idle_inhibit(bool enable) {
+        if (!app) return;
+        if (enable) {
+            if (idle_inhibit_cookie == 0 && window) {
+                idle_inhibit_cookie = gtk_application_inhibit(
+                    GTK_APPLICATION(app),
+                    GTK_WINDOW(window),
+                    GTK_APPLICATION_INHIBIT_IDLE,
+                    "GNOME IPTV Player is open on the desktop");
+            }
+        } else {
+            if (idle_inhibit_cookie != 0) {
+                gtk_application_uninhibit(GTK_APPLICATION(app), idle_inhibit_cookie);
+                idle_inhibit_cookie = 0;
+            }
+        }
+    }
+
     void minimize_to_tray() {
         if (!window) return;
         if (is_fullscreen) {
             set_fullscreen(false);
         }
+        set_idle_inhibit(false);
         gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
         tray_icon.update_state(false, effective_volume() <= 0.005,
                                has_selected_channel ? selected_channel.name : "");
@@ -208,6 +229,7 @@ struct MainWindow::Impl {
         if (!window) return;
         gtk_widget_set_visible(GTK_WIDGET(window), TRUE);
         gtk_window_present(GTK_WINDOW(window));
+        set_idle_inhibit(true);
         tray_icon.update_state(true, effective_volume() <= 0.005,
                                has_selected_channel ? selected_channel.name : "");
     }
@@ -223,6 +245,7 @@ struct MainWindow::Impl {
 
     void quit_application() {
         quitting_app = true;
+        set_idle_inhibit(false);
         player.stop();
         recorder.stop_recording();
         if (app && app_held) {
@@ -1316,6 +1339,14 @@ struct MainWindow::Impl {
                 auto* self = static_cast<Impl*>(data);
                 gboolean full = gtk_window_is_fullscreen(GTK_WINDOW(obj));
                 self->on_fullscreen_state_changed(full != FALSE);
+            }),
+            this);
+
+        // Ensure idle inhibition is active once the window surface is mapped on the desktop
+        g_signal_connect(
+            window, "map",
+            G_CALLBACK(+[](GtkWidget*, gpointer data) {
+                static_cast<Impl*>(data)->set_idle_inhibit(true);
             }),
             this);
 
